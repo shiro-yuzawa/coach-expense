@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- 滑雪教練經費通 Google 版 2026-12-21（由「民宿經費通 Google 版 2026-12-20」改造；後台見 Code.gs） -->
+<!-- 滑雪教練經費通 Google 版 2026-12-24b（外税自動計入、主管最終修改、已核銷鎖定；小口金清點與續領；由「民宿經費通 Google 版 2026-12-20」改造；後台見 Code.gs） -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -151,6 +151,19 @@ button.tiny{min-height:28px;padding:0 8px;font-size:12px}
 .chip button{min-height:32px;padding:0 8px;border:0;background:none}
 .danger-zone{border-color:var(--red)}
 .danger-zone h3{color:var(--red)}
+/* 小口金清點：幣值小鍵盤 */
+.dk{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:14px}
+.dk-g{display:grid;gap:8px;align-content:start}
+.dk-g>b{font-size:14px;color:var(--mute)}
+.dk-row{display:grid;grid-template-columns:minmax(0,1fr) 52px 72px 52px;gap:8px;align-items:center;padding:6px 8px 6px 12px;border:1px solid var(--line);border-radius:12px}
+.dk-row.has{border-color:var(--pri);background:var(--pri-bg)}
+.dk-l{display:grid;gap:1px}.dk-l b{font-size:17px;font-variant-numeric:tabular-nums}
+.dk-s{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.dk .cb{width:52px;min-height:52px;font-size:26px;line-height:1;padding:0;border-radius:12px}
+.dk .cq{text-align:center;font-size:21px;font-weight:700;min-height:52px;padding:4px}
+.dk-bar{gap:6px 18px}.dk-bar b{font-size:18px;font-variant-numeric:tabular-nums}
+.dk-diff{font-weight:700}.dk-diff.short{color:var(--red)}.dk-diff.over{color:var(--warn)}.dk-diff.even{color:var(--pri)}
+.rs-sum{background:var(--pri-bg);color:var(--pri);border-radius:10px;padding:10px 12px;margin:0;font-variant-numeric:tabular-nums}
 </style>
 <style>
 .login{max-width:920px;margin:0 auto}
@@ -269,7 +282,7 @@ const S={db:null,assets:null,sample:null,dl:null,user:null,aiOK:false,noDb:false
  receipts:new Map(),cfg:clean(DEF_CFG),ready:{r:false,i:false,c:false,s:false,a:false,b:false},
  staff:new Map(),auth:null,bud:clean(DEF_BUD),dirty:new Map(),since:0,pub:null,meta:null,token:'',sess:SS.get('ce_sess',null),login:{target:null,err:'',busy:false,until:0},upWho:'',budMonth:'',budOpen:false,last:Date.now(),
  me:{id:null,canEdit:null},
- name:LS.get('ce_name',''),upTrip:LS.get('ce_upTrip',''),petty:new Map(),ptFund:'cash',ptMonth:thisMonth(),
+ name:LS.get('ce_name',''),upTrip:LS.get('ce_upTrip',''),petty:new Map(),ptFund:'cash',ptMonth:thisMonth(),ptTab:'ledger',dk:LS.get('ce_dk',{}),
  drafts:[],busy:false,jobs:0,edit:new Map(),open:new Set(),view:'',pend:false,
  f:{month:thisMonth(),status:'all',tag:'all',who:'all',pay:'all',trip:'all',q:''},
  mineWho:'',
@@ -337,13 +350,13 @@ async function flushOps(){
  const batch=WQ.ops.splice(0,40);if(!batch.length)return;WQ.busy=true;
  let r=null,err=null;
  for(let k=0;k<2&&!r;k++){try{r=await api('batch',{ops:batch.map(x=>x.op)})}catch(e){err=e;if(e.code!=='offline'||k)break;await sleep(1500)}}
- batch.forEach((x,i)=>{const p=x.op.path,n=(S.dirty.get(p)||1)-1;n>0?S.dirty.set(p,n):S.dirty.delete(p);const res=r?.results?.[i];if(res&&!res.error)x.ok(res);else x.no(res?.error?{code:'forbidden',message:res.error}:err||{code:'error',message:'儲存失敗'})});
+ batch.forEach((x,i)=>{const p=x.op.path,n=(S.dirty.get(p)||1)-1;n>0?S.dirty.set(p,n):S.dirty.delete(p);const res=r?.results?.[i];if(res&&!res.error)x.ok(res);else x.no(res?.error?{code:'refused',message:res.error}:err||{code:'error',message:'儲存失敗'})});
  WQ.busy=false;if(WQ.ops.length)flushOps();else syncSoon();
  if(batch.some((x,i)=>!r||r.results?.[i]?.error))syncSoon(true);
 }
-async function dbSet(col,id,data){
+async function dbSet(col,id,data,opt){
  data=clean({...data,id});localMap(col).set(id,data);sched();
- await queueOp({op:'put',path:`${col}/${id}`,data});
+ await queueOp({op:'put',path:`${col}/${id}`,data,...(opt?.expect?{expect:opt.expect}:{})});
 }
 async function dbDel(col,id){
  localMap(col).delete(id);sched();
@@ -394,12 +407,14 @@ const roleName=r=>r==='admin'?'管理員':r==='manager'?'主管':'教練';
 const who=()=>S.sess?.name||'—';
 const wholeLabel=r=>r.status==='personal'?'不予核銷（已鎖定）':'整張駁回';
 const wholeReason=r=>r.status==='personal'?(r.personalReason||'—'):(r.rejectReason||'—');
-async function commit(next,act,note){
+async function commit(next,act,note,opt){
  const h=[...(next.history||[])];if(act)h.push({at:nowIso(),act,by:who(),note:note||''});
  next={...next,updatedAt:nowIso(),history:h.slice(-40)};
- await dbSet('receipts',next.id,next);
+ await dbSet('receipts',next.id,next,opt);
  return next;
 }
+/* 已核銷／已支付＝鎖定：日期、店家、金額、品項、幣別不能改（後台也會檢查），要先取消核銷 */
+const locked=r=>r?.status==='approved'||r?.status==='paid';
 async function removeReceipt(r,delFiles){
  await dbDel('receipts',r.id);
  if(delFiles&&(r.attachments||[]).length){try{await api('delFiles',{ids:r.attachments.map(a=>a.id)})}catch(e){}}
@@ -409,7 +424,7 @@ async function removeReceipt(r,delFiles){
 let _rq=0;
 function sched(force){if(force)S.force=true;if(_rq)return;_rq=requestAnimationFrame(()=>{_rq=0;render()})}
 /* 重新繪製時保留輸入焦點：草稿欄位的值即時存在狀態中，可安全重繪；庫存等「離開欄位才儲存」的欄位則等離開後再重繪 */
-const LIVE=['data-df','data-if','data-k','data-flt'];
+const LIVE=['data-df','data-if','data-k','data-flt','data-dk','data-dknote'];
 function focusKey(a){
  const f=LIVE.find(x=>a.hasAttribute(x));if(!f)return null;
  const parts=[`[${f}="${a.getAttribute(f)}"]`];
@@ -525,7 +540,7 @@ function itemsEditor(items,ex,cur='JPY'){
 function totBlock(o){
  const c=curOf(o),sum=itemSum(o.items),neg=o.items.some(it=>num(it.amount)<0),t=num(o.total),ex=o.taxMode==='excl';
  const mis=Number.isFinite(t)&&Math.round(t)!==Math.round(sum)?`與單據合計相差 ${money(t-sum,c)}`:'';
- return `${ex?`<div class="exnote"><span class="b">外税</span> <span data-exl>${exclLine(o)}</span><span class="small mute">各品項已含分攤的消費稅</span><button class="ghost" data-a="toIncl">不是外税，還原</button></div>`:`<div class="exnote" data-exb ${looksExcl(o)?'':'hidden'}><span class="small">單據合計比品項加總多出的金額，看起來是外加的消費稅。</span><button data-a="toExcl">這張是外税：把消費稅分攤到品項</button></div>`}
+ return `${ex?`<div class="exnote"><span class="b">外税</span>${o.exAuto?'<span class="small">已自動計入</span>':''} <span data-exl>${exclLine(o)}</span><span class="small mute">各品項已含分攤的消費稅</span><button class="ghost" data-a="toIncl">不是外税，還原</button></div>`:`<div class="exnote" data-exb ${looksExcl(o)?'':'hidden'}><span class="small">單據合計比品項加總多出的金額，看起來是外加的消費稅。</span><button data-a="toExcl">這張是外税：把消費稅分攤到品項</button></div>`}
  <div class="row tot"><span>品項加總${ex?'（含稅）':''} <b data-sum>${money(sum,c)}</b></span><label class="row">單據合計<input data-df="total" inputmode="numeric" value="${esc(o.total??'')}" aria-label="單據合計"></label><span class="red small" data-mis>${esc(mis)}</span></div>
  <div class="negbox" data-neg ${neg?'':'hidden'}><label class="chk"><input type="checkbox" data-df="confirmNeg" ${o.confirmNeg?'checked':''}> 此單據含折扣／折讓等負數金額，我已確認金額正確</label></div>`;
 }
@@ -652,9 +667,18 @@ function coerceRec(o){
  const items=(Array.isArray(o?.items)?o.items:[]).slice(0,80).map(x=>({id:nid('i'),name:String(x?.name??'').slice(0,120),zh:String(x?.zh??'').slice(0,60),amount:n(x?.amount),taxRate:+x?.taxRate===8?8:10,acc:accOk(x?.acc)?x.acc:''}));
  const rec={store:String(o?.store??'').slice(0,80),date:/^\d{4}-\d{2}-\d{2}$/.test(o?.date||'')?o.date:'',currency:CURS[o?.currency]?o.currency:'JPY',total:n(o?.total),items:items.length?items:[{id:nid('i'),name:'',zh:'',amount:'',taxRate:10,acc:''}],taxMode:''};
  const T=num(rec.total),sum=itemSum(rec.items),saysEx=String(o?.taxMode||'').toLowerCase()==='excl';
- // AI 說是外税、且合計比品項加總多（AI 沒有自己加稅）→ 分攤；或差額剛好像消費稅也分攤
- if(rec.currency==='JPY'&&((saysEx&&Number.isFinite(T)&&T-sum>Math.max(2,sum*.004))||looksExcl(rec))){toExcl(rec,o?.taxes&&typeof o.taxes==='object'?o.taxes:null);rec.exAuto=true}
+ // AI 說是外税、且合計比品項加總多（AI 沒有自己加稅）→ 分攤；AI 讀到外税金額但沒讀到合計也分攤；或差額剛好像消費稅也分攤
+ const taxes=o?.taxes&&typeof o.taxes==='object'?o.taxes:null,hasTax=!!taxes&&[8,10].some(r=>num(taxes[r])>0);
+ if(rec.currency==='JPY'&&((saysEx&&((Number.isFinite(T)&&T-sum>Math.max(2,sum*.004))||(!Number.isFinite(T)&&hasTax)))||looksExcl(rec))){toExcl(rec,taxes);rec.exAuto=true;if(!Number.isFinite(T))rec.total=itemSum(rec.items)}
  return rec;
+}
+/* 外税自動計入：合計比品項加總多出的金額剛好像 8%／10% 消費稅 → 直接分攤到品項。
+   按過「不是外税，還原」的單據會記住（notExcl），之後不再自動套用 */
+function autoExcl(o,silent){
+ if(!o||o.notExcl||!looksExcl(o))return false;
+ const {t}=toExcl(o,null);o.exAuto=true;
+ if(!silent)toast(`已自動計入外税 ${yen(t[8]+t[10])}（不是外税請按「不是外税，還原」）`);
+ return true;
 }
 async function hashBlob(b){try{const h=await crypto.subtle.digest('SHA-256',await b.arrayBuffer());return [...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){return null}}
 function ocrGet(h){const v=h?LS.get('ce_ocr_'+h,null):null;return v&&Date.now()-v.t<864e5?v.r:null}
@@ -694,7 +718,7 @@ function validateDraft(d){
  return e;
 }
 function itemsOut(items){return items.filter(it=>String(it.name??'').trim()||String(it.amount??'').trim()).map(it=>({id:it.id||nid('i'),name:String(it.name).trim(),zh:String(it.zh||'').trim(),amount:Math.round(num(it.amount)),...(it.net!=null&&Number.isFinite(num(it.net))?{net:Math.round(num(it.net))}:{}),taxRate:+it.taxRate===8?8:10,acc:accOk(it.acc)?it.acc:'',rejected:!!it.rejected,rejectReason:it.rejectReason||''}))}
-const exFields=o=>o.taxMode==='excl'&&curOf(o)==='JPY'?{taxMode:'excl',extTax:o.extTax||null,extBase:o.extBase||null}:{taxMode:'',extTax:null,extBase:null};
+const exFields=o=>({...(o.taxMode==='excl'&&curOf(o)==='JPY'?{taxMode:'excl',extTax:o.extTax||null,extBase:o.extBase||null}:{taxMode:'',extTax:null,extBase:null}),notExcl:!!o.notExcl});
 /* 幣別、雪季梯次／團名、主科目（全部品項同科目時） */
 const headOut=o=>({currency:curOf(o),trip:String(o.trip||'').trim().slice(0,60),account:draftAcc(o)||''});
 async function uploadAttach(list,cache){
@@ -714,10 +738,10 @@ async function submitAll(){
  const ap=upApplicant();
  if(!ap.name){toast('請先選擇或填寫申請人','err');$('#upName')?.focus();return}
  S.busy=true;sched();
- const cache=new Map();let ok=0,bad=0,miss=0;
+ const cache=new Map();let ok=0,bad=0,miss=0,ex=0;
  for(const d of [...S.drafts]){
   if(d.reading){bad++;d.errors=['仍在辨識中，請稍候再送出'];continue}
-  d.errors=validateDraft(d);if(d.errors.length){bad++;continue}
+  if(autoExcl(d,true))ex++;d.errors=validateDraft(d);if(d.errors.length){bad++;continue}
   try{
    const {out,missing}=await uploadAttach(d.attach,cache);
    const id=nid('r'),now=nowIso(),t=num(d.total);
@@ -726,7 +750,7 @@ async function submitAll(){
   }catch(e){bad++;d.errors=['送出失敗：'+errMsg(e)]}
  }
  S.busy=false;sched();
- if(ok)toast(`已送出 ${ok} 張單據${bad?`，${bad} 張需修正後再送出`:''}`);else if(bad)toast(`${bad} 張單據需修正，請查看紅色提示`,'err');
+ if(ok)toast(`已送出 ${ok} 張單據${bad?`，${bad} 張需修正後再送出`:''}${ex?`（${ex} 張自動計入外税）`:''}`);else if(bad)toast(`${bad} 張單據需修正，請查看紅色提示`,'err');
  if(miss)toast(`有 ${miss} 張單據的附件因權限無法上傳，資料已送出，請管理員補上附件`,'err');
 }
 
@@ -744,37 +768,80 @@ function mineCard(r){
  const e=eff(r),ed=S.edit.get(r.id);
  return `<article class="rc st-${r.status}" data-r="${r.id}"><div class="rc-main"><div><div class="rc-t"><b>${esc(r.store)}</b> <span class="mute">${esc(r.date)}</span></div><div class="small mute">${esc(r.no)}・${esc(payOf(r))}${r.trip?'・'+esc(r.trip):''}${curOf(r)!=='JPY'?'・'+curOf(r):''}・送出於 ${fmtDT(r.createdAt)}${r.noFile?'・<span class="red">附件未上傳</span>':''}</div>
  ${r.status==='pending'&&r.resubmitted?`<div class="resub">已補檔／已重新送出・上次退回原因：${esc(r.lastReturnReason||'—')}</div>`:''}
- ${r.status==='returned'?`<div class="red small">需補件・退回原因：${esc(r.returnReason||'—')}</div>`:''}</div>
+ ${r.status==='returned'?`<div class="red small">需補件・退回原因：${esc(r.returnReason||'—')}</div>`:''}${r.mgrEdited?`<div class="small" style="color:var(--warn)">已由 ${esc(r.mgrEdited.by||'主管')} 修改（${fmtDT(r.mgrEdited.at)}）：${esc(r.mgrEdited.note||'')}</div>`:''}</div>
  <div class="rc-amt">${e.whole?`<b class="red">${money(0,e.cur)}</b><span class="small mute">原 ${money(e.raw,e.cur)}</span>`:`<b>${money(e.total,e.cur)}</b>${e.rej.length?`<span class="small mute">原 ${money(e.raw,e.cur)}</span>`:''}`}</div>
  <div class="rc-ctl">${stBadge(r)}${r.status==='returned'&&!ed?'<button class="pri" data-a="editRet">補件／修改</button>':''}${r.status==='pending'&&!ed?'<button data-a="editRet">修改</button>':''}${r.status==='pending'?'<button class="ghost red" data-a="withdraw">撤回</button>':''}</div></div>
  ${e.whole?`<div class="rejwhole">${wholeLabel(r)}：${esc(wholeReason(r))}</div>`:''}${!e.whole&&e.rej.length?rejList(e.rej,e.cur):''}
  ${ed?editPanel(r,ed):''}</article>`;
 }
+function startEdit(r,mode){S.edit.set(r.id,{mode,expect:r.status,store:r.store,date:r.date,pay:payOf(r),currency:curOf(r),trip:r.trip||'',total:r.total??'',taxMode:r.taxMode||'',extTax:r.extTax||null,extBase:r.extBase||null,notExcl:!!r.notExcl,note:'',items:structuredClone(r.items||[]),attach:structuredClone(r.attachments||[]),confirmNeg:(r.items||[]).some(i=>+i.amount<0),errors:[]})}
 function editPanel(r,ed){
- const ret=r.status==='returned';
- return `<div class="rc-d" data-e="${r.id}"><b>${ret?'補件與修改':'修改單據（仍為待審核）'}</b>
+ const ret=r.status==='returned',mg=ed.mode==='mgr';
+ return `<div class="rc-d" data-e="${r.id}"><b>${mg?`修改單據（${roleName(S.sess?.role)}最終修改・目前為「${ST[r.status]?.[0]||r.status}」）`:ret?'補件與修改':'修改單據（仍為待審核）'}</b>${mg?'<span class="small mute">可修改日期、金額、品項名稱等。修改會記在單據歷史，教練也看得到；單項駁回的品項會保留駁回狀態。</span>':''}
  <div class="fld"><span>附件（可移除舊檔、加入新檔）</span><div class="atts">${attThumbs(ed.attach,true)}<label class="att" style="cursor:pointer"><input type="file" data-fe multiple accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf" hidden><span>＋ 加檔</span></label></div></div>
  ${headFields(ed)}
  ${itemsEditor(ed.items,ed.taxMode==='excl',curOf(ed))}${totBlock(ed)}
  ${ed.errors?.length?`<ul class="errs">${ed.errors.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
- <label class="fld"><span>${ret?'補件說明':'修改說明'}（選填）</span><input data-df="note" value="${esc(ed.note||'')}"></label>
- <div class="row end"><button data-a="cancelEdit">取消</button><button class="pri" data-a="resubmit" ${S.busy?'disabled':''}>${ret?'重新送出':'儲存修改'}</button></div></div>`;
+ <label class="fld"><span>${mg?'修改說明（選填，教練看得到）':ret?'補件說明（選填）':'修改說明（選填）'}</span><input data-df="note" value="${esc(ed.note||'')}"></label>
+ <div class="row end"><button data-a="cancelEdit">取消</button>${mg?`<button class="pri" data-a="mgrSave" ${S.busy?'disabled':''}>儲存修改</button>`:`<button class="pri" data-a="resubmit" ${S.busy?'disabled':''}>${ret?'重新送出':'儲存修改'}</button>`}</div></div>`;
 }
 async function resubmit(r){
  const ed=S.edit.get(r.id);if(!ed||S.busy)return;
- ed.errors=validateDraft(ed);if(ed.errors.length){sched();return}
+ autoExcl(ed,true);ed.errors=validateDraft(ed);if(ed.errors.length){sched();return}
  S.busy=true;sched();
  try{
   const {out,missing}=await uploadAttach(ed.attach,new Map());
   const removed=(r.attachments||[]).filter(a=>!out.some(o=>o.id===a.id));
   const t=num(ed.total);
   const ret=r.status==='returned',base={...r,store:String(ed.store).trim(),date:ed.date,pay:payOf(ed),total:Number.isFinite(t)?Math.round(t):null,items:itemsOut(ed.items).map(it=>({...it,rejected:false,rejectReason:''})),...exFields(ed),...headOut(ed),attachments:out,noFile:missing>0,note:ed.note||'',status:'pending'};
-  if(ret)await commit({...base,resubmitted:true,resubmittedAt:nowIso(),lastReturnReason:r.returnReason||r.lastReturnReason||'',returnReason:''},'補件重新送出',ed.note||'');
-  else await commit(base,'修改（待審核中）',ed.note||'');
+  if(ret)await commit({...base,resubmitted:true,resubmittedAt:nowIso(),lastReturnReason:r.returnReason||r.lastReturnReason||'',returnReason:''},'補件重新送出',ed.note||'',{expect:r.status});
+  else await commit(base,'修改（待審核中）',ed.note||'',{expect:r.status});
   if(removed.length){try{await api('delFiles',{ids:removed.map(a=>a.id)})}catch(e){}}
   S.edit.delete(r.id);toast(ret?'已重新送出，狀態回到「待審核」':'已儲存修改');
  }catch(e){ed.errors=['送出失敗：'+errMsg(e)]}
  S.busy=false;sched();
+}
+
+/* 主管／管理員最終修改：只限待審核、需補件；儲存時附上預期狀態，別人剛核銷就會被擋下 */
+function editDiff(a,b){
+ const out=[],ca=curOf(a),cb=curOf(b),md=d=>String(d||'').slice(5).replace('-','/');
+ if((a.store||'')!==(b.store||''))out.push(`店家「${a.store||''}」→「${b.store||''}」`);
+ if((a.date||'')!==(b.date||''))out.push(`日期 ${md(a.date)}→${md(b.date)}`);
+ if(ca!==cb)out.push(`幣別 ${ca}→${cb}`);
+ const sa=itemSum(a.items||[]),sb=itemSum(b.items||[]);if(sa!==sb||ca!==cb)out.push(`金額 ${money(sa,ca)}→${money(sb,cb)}`);
+ const ia=new Map((a.items||[]).map(i=>[i.id,i]));const names=[];
+ for(const i of b.items||[]){const o=ia.get(i.id);if(o&&(o.name||'')!==(i.name||''))names.push(`「${o.name}」→「${i.name}」`)}
+ if(names.length)out.push('品名 '+names.slice(0,3).join('、')+(names.length>3?` 等 ${names.length} 項`:''));
+ const added=(b.items||[]).filter(i=>!ia.has(i.id)).length,gone=(a.items||[]).filter(i=>!(b.items||[]).some(x=>x.id===i.id)).length;
+ if(added)out.push(`新增 ${added} 個品項`);if(gone)out.push(`刪除 ${gone} 個品項`);
+ if(payOf(a)!==payOf(b))out.push(`付款方式 ${payOf(a)}→${payOf(b)}`);
+ if((a.trip||'')!==(b.trip||''))out.push(`梯次「${a.trip||'（未填）'}」→「${b.trip||'（未填）'}」`);
+ const accA=[...new Set((a.items||[]).map(i=>accOf(a,i)))].join('/'),accB=[...new Set((b.items||[]).map(i=>accOf(b,i)))].join('/');if(accA!==accB)out.push(`科目 ${accA}→${accB}`);
+ if((a.taxMode||'')!==(b.taxMode||''))out.push(b.taxMode==='excl'?'改為外税':'取消外税');
+ if(String(a.total??'')!==String(b.total??''))out.push(`單據合計 ${a.total==null?'—':money(a.total,ca)}→${b.total==null?'—':money(b.total,cb)}`);
+ const ka=(a.attachments||[]).map(x=>x.id).join(),kb=(b.attachments||[]).map(x=>x.id).join();if(ka!==kb)out.push('附件已更新');
+ return out;
+}
+async function mgrSave(r){
+ const ed=S.edit.get(r?.id);if(!ed||S.busy)return;
+ const cur=S.receipts.get(r.id);
+ if(!cur||cur.status!==ed.expect||!['pending','returned'].includes(cur.status)){ed.errors=[`這張單據已經是「${ST[cur?.status]?.[0]||'已刪除'}」，不能再修改；已核銷的請先「取消核銷」`];sched();return}
+ autoExcl(ed,true);ed.errors=validateDraft(ed);if(ed.errors.length){sched();return}
+ S.busy=true;sched();
+ try{
+  const {out,missing}=await uploadAttach(ed.attach,new Map());
+  const removed=(cur.attachments||[]).filter(a=>!out.some(o=>o.id===a.id));
+  const t=num(ed.total);
+  const next={...cur,store:String(ed.store).trim(),date:ed.date,pay:payOf(ed),total:Number.isFinite(t)?Math.round(t):null,items:itemsOut(ed.items),...exFields(ed),...headOut(ed),attachments:out,noFile:missing>0};
+  const diff=editDiff(cur,next);
+  if(!diff.length&&!String(ed.note||'').trim()){S.edit.delete(r.id);toast('沒有任何變更');return}
+  next.mgrEdited={by:who(),at:nowIso(),note:diff.join('、')};
+  try{await commit(next,`${roleName(S.sess?.role)}修改`,[diff.join('、'),String(ed.note||'').trim()].filter(Boolean).join('；'),{expect:ed.expect})}
+  catch(e){S.receipts.set(r.id,cur);throw e}
+  if(removed.length){try{await api('delFiles',{ids:removed.map(a=>a.id)})}catch(e){}}
+  S.edit.delete(r.id);S.open.add(r.id);toast('已儲存修改');
+ }catch(e){ed.errors=['儲存失敗：'+errMsg(e)];syncSoon(true)}
+ finally{S.busy=false;sched()}
 }
 
 /* ===== 3. 核銷管理 ===== */
@@ -813,7 +880,7 @@ function reviewCard(r){
  <div class="rc-amt">${e.whole?`<b class="red">${money(0,e.cur)}</b><span class="small mute"><s>${money(e.raw,e.cur)}</s></span>`:`<b>${money(e.total,e.cur)}</b>${e.rej.length?`<span class="small mute">原 ${money(e.raw,e.cur)}</span>`:''}`}</div>
  <div class="rc-ctl">${stBadge(r)}${tagSelect(r)}<button data-a="toggle" aria-expanded="${open}">${open?'收合':'明細'}</button></div></div>
  ${e.whole?`<div class="rejwhole">${wholeLabel(r)}：${esc(wholeReason(r))}</div>`:''}${!e.whole&&e.rej.length?rejList(e.rej,e.cur):''}
- ${open?reviewDetail(r,e):''}</article>`;
+ ${(()=>{const ed=S.edit.get(r.id);return ed&&ed.mode==='mgr'?editPanel(r,ed):open?reviewDetail(r,e):''})()}</article>`;
 }
 function freeeLines(r,e){
  if(e.whole||e.cur!=='JPY')return [];const m=new Map();
@@ -823,22 +890,25 @@ function freeeLines(r,e){
 function reviewDetail(r,e){
  const s=r.status,fl=freeeLines(r,e),jp=e.cur==='JPY',c=e.cur;
  const acts=[];
+ const lk=locked(r);
+ if(s==='pending'||s==='returned')acts.push('<button data-a="mgrEdit">修改單據</button>');
  if(s==='pending')acts.push('<button class="pri" data-a="approve">核銷</button>','<button data-a="ret">退回…</button>','<button class="dan" data-a="rejWhole">整張駁回</button>');
  if(s==='approved')acts.push('<button class="pri" data-a="paid">標記已支付</button>','<button data-a="toPending">取消核銷</button>','<button data-a="ret">退回…</button>','<button class="dan" data-a="rejWhole">整張駁回</button>');
  if(s==='paid')acts.push('<button data-a="approve">改回已核銷</button>','<button data-a="toPending">取消核銷</button>','<button data-a="ret">退回…</button>','<button class="dan" data-a="rejWhole">整張駁回</button>');
  if(s==='returned'||s==='rejected')acts.push('<button data-a="toPending">恢復為待審核</button>');
  if(s==='personal')acts.push('<button data-a="unlock">解除鎖定（恢復為待審核）</button>');
+ const lockNote=s==='approved'?'已核銷，內容已鎖定；要修改請先按「取消核銷」':s==='paid'?'已支付，內容已鎖定；要修改請先「改回已核銷」再「取消核銷」':s==='rejected'||s==='personal'?'要修改內容請先恢復為待審核':'';
  return `<div class="rc-d">
  <div class="atts">${(r.attachments||[]).length?attThumbs(r.attachments):'<span class="small mute">沒有附件</span>'}</div>
  <div class="scroll"><table class="stack"><thead><tr><th>品名</th><th>中文</th>${jp?'<th>稅率</th>':''}<th class="num">金額</th><th>科目</th><th>單項駁回</th></tr></thead><tbody>
- ${(r.items||[]).map(i=>`<tr class="${i.rejected?'rj':''}" data-it="${i.id}"><td class="nm">${esc(i.name)}</td><td>${esc(i.zh||'')}</td>${jp?`<td>${+i.taxRate===8?'8%':'10%'}</td>`:''}<td class="num">${money(+i.amount,c)}${i.net!=null?`<br><span class="small mute">税抜 ${yen(+i.net)}</span>`:''}</td><td>${accSel(accOf(r,i),'data-ich="acc" aria-label="科目" style="width:auto;min-height:36px;padding:4px 6px;font-size:14px"')}</td><td>${i.rejected?`<span class="small">${esc(i.rejectReason||'未填原因')}</span> <button class="ghost" data-a="unrejItem">取消駁回</button>`:(e.whole?'':'<button class="ghost red" data-a="rejItem">駁回此項</button>')}</td></tr>`).join('')}
+ ${(r.items||[]).map(i=>`<tr class="${i.rejected?'rj':''}" data-it="${i.id}"><td class="nm">${esc(i.name)}</td><td>${esc(i.zh||'')}</td>${jp?`<td>${+i.taxRate===8?'8%':'10%'}</td>`:''}<td class="num">${money(+i.amount,c)}${i.net!=null?`<br><span class="small mute">税抜 ${yen(+i.net)}</span>`:''}</td><td>${accSel(accOf(r,i),'data-ich="acc" aria-label="科目" style="width:auto;min-height:36px;padding:4px 6px;font-size:14px"')}</td><td>${i.rejected?`<span class="small">${esc(i.rejectReason||'未填原因')}</span> ${lk?'':'<button class="ghost" data-a="unrejItem">取消駁回</button>'}`:(e.whole||lk?'':'<button class="ghost red" data-a="rejItem">駁回此項</button>')}</td></tr>`).join('')}
  </tbody></table></div>
- <div class="taxbox"><div>有效核銷金額<br><b>${money(e.whole?0:e.total,c)}</b></div>${jp?`<div>8% 對象 <b>${yen(e.s8)}</b><br><span class="small mute">內消費稅 ${yen(e.t8)}</span></div><div>10% 對象 <b>${yen(e.s10)}</b><br><span class="small mute">內消費稅 ${yen(e.t10)}</span></div>`:`<div class="small mute">${esc(CURS[c].name)} 單據不分 8%／10% 稅率</div>`}${r.total!=null&&Math.round(r.total)!==Math.round(e.raw)?`<div class="red">單據合計 ${money(r.total,c)} 與品項加總 ${money(e.raw,c)} 不一致${looksExcl(r)&&r.status!=='personal'?`<br><button data-a="rcExcl" style="margin-top:6px">這張是外税：把消費稅分攤到品項</button>`:''}</div>`:''}</div>
- ${r.taxMode==='excl'?`<div class="exnote"><span class="b">外税</span> ${exclLine(r)}<span class="small mute">各品項金額已含分攤的消費稅</span>${r.status!=='personal'?'<button class="ghost" data-a="rcIncl">還原為税抜金額</button>':''}</div>`:''}
+ <div class="taxbox"><div>有效核銷金額<br><b>${money(e.whole?0:e.total,c)}</b></div>${jp?`<div>8% 對象 <b>${yen(e.s8)}</b><br><span class="small mute">內消費稅 ${yen(e.t8)}</span></div><div>10% 對象 <b>${yen(e.s10)}</b><br><span class="small mute">內消費稅 ${yen(e.t10)}</span></div>`:`<div class="small mute">${esc(CURS[c].name)} 單據不分 8%／10% 稅率</div>`}${r.total!=null&&Math.round(r.total)!==Math.round(e.raw)?`<div class="red">單據合計 ${money(r.total,c)} 與品項加總 ${money(e.raw,c)} 不一致${looksExcl(r)&&r.status!=='personal'&&!lk?`<br><button data-a="rcExcl" style="margin-top:6px">這張是外税：把消費稅分攤到品項</button>`:''}</div>`:''}</div>
+ ${r.taxMode==='excl'?`<div class="exnote"><span class="b">外税</span> ${exclLine(r)}<span class="small mute">各品項金額已含分攤的消費稅</span>${r.status!=='personal'&&!lk?'<button class="ghost" data-a="rcIncl">還原為税抜金額</button>':''}</div>`:''}
  <div class="freee"><div class="row"><b>freee 登錄輔助</b><span class="grow"></span><label class="chk small"><input type="checkbox" data-ch="freeeDone" ${r.freeeDone?'checked':''}> 已登錄 freee</label></div>
  ${s==='personal'?'<p class="small red">不予核銷：不登錄 freee。</p>':''}${!jp?'<p class="small mute">非日圓單據不產生 freee 登錄內容。</p>':''}${fl.length?`<div class="scroll"><table><thead><tr><th>取引日</th><th>取引先</th><th>勘定科目</th><th>税区分</th><th class="num">金額（税込）</th><th>備考</th></tr></thead><tbody>${fl.map(l=>`<tr>${l.map((c,k)=>`<td class="${k===4?'num':''}">${esc(k===4?yen(c):c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><button class="ghost" data-a="copyFreee">複製 freee 登錄內容</button>`:(jp?'<p class="small mute">此單據沒有可登錄的金額。</p>':'')}
- <div class="row"><label class="fld" style="max-width:220px"><span>付款方式</span><select data-ch="pay">${PAYS.map(x=>opt(x,x,payOf(r)===x)).join('')}</select></label><label class="fld" style="max-width:160px"><span>幣別</span><select data-ch="currency">${Object.entries(CURS).map(([k,v])=>opt(k,v.name,k===c)).join('')}</select></label><label class="fld" style="max-width:240px"><span>雪季梯次／團名</span><input data-ch="trip" list="tripList" value="${esc(r.trip||'')}" placeholder="（未填）"></label><label class="fld" style="max-width:260px"><span>全部品項套用科目</span>${accSel('','data-ch="accAll"','（選擇後套用）')}</label></div></div>
- <div class="row">${acts.join('')}<span class="grow"></span><button class="ghost red" data-a="delReceipt">刪除單據</button></div>
+ <div class="row"><label class="fld" style="max-width:220px"><span>付款方式</span><select data-ch="pay">${PAYS.map(x=>opt(x,x,payOf(r)===x)).join('')}</select></label><label class="fld" style="max-width:160px"><span>幣別</span><select data-ch="currency" ${lk?'disabled title="已核銷／已支付，幣別已鎖定"':''}>${Object.entries(CURS).map(([k,v])=>opt(k,v.name,k===c)).join('')}</select></label><label class="fld" style="max-width:240px"><span>雪季梯次／團名</span><input data-ch="trip" list="tripList" value="${esc(r.trip||'')}" placeholder="（未填）"></label><label class="fld" style="max-width:260px"><span>全部品項套用科目</span>${accSel('','data-ch="accAll"','（選擇後套用）')}</label></div></div>
+ <div class="row">${acts.join('')}${lockNote?`<span class="small mute">${lockNote}</span>`:''}<span class="grow"></span><button class="ghost red" data-a="delReceipt">刪除單據</button></div>
  ${(r.history||[]).length?`<ul class="hist">${r.history.slice(-8).map(h=>`<li>${fmtDT(h.at)} ${esc(h.act)}${h.by?'・'+esc(h.by):''}${h.note?'：'+esc(h.note):''}</li>`).join('')}</ul>`:''}</div>`;
 }
 async function buildZip(ym,exRet,exSim){
@@ -1170,8 +1240,11 @@ function vPetty(){
  const f=S.ptFund,ym=S.ptMonth||thisMonth(),c=ptCalcNow(f,ym),rec=c.rec;
  const ents=[...(rec?.entries||[])].sort((a,b)=>(a.date||'').localeCompare(b.date||''));
  const kind={in:'撥入',adj:'調整',out:'調撥至交通津貼',transfer:'由小口金調撥'};
- return `<section><div class="sec-h"><h2>小口金管理</h2><p class="mute">區分小口金與交通津貼，各自記錄多筆撥入或調整（入帳日、金額、說明），自動計算可用餘額與結餘並滾存下個月。本月已支出＝付款方式為該帳戶的日圓單據金額。</p></div>
- <div class="row bar"><div class="seg"><button class="${f==='cash'?'on':''}" data-a="ptFund" data-t="cash">小口金</button><button class="${f==='travel'?'on':''}" data-a="ptFund" data-t="travel">交通津貼</button></div><span class="grow"></span><input type="month" data-pt="month" value="${esc(ym)}" style="width:auto" aria-label="月份"></div>
+ const top=`<section><div class="sec-h"><h2>小口金管理</h2><p class="mute">區分小口金與交通津貼，各自記錄多筆撥入或調整（入帳日、金額、說明），自動計算可用餘額與結餘並滾存下個月。本月已支出＝付款方式為該帳戶的日圓單據金額。</p></div>
+ <div class="tabs" role="tablist"><button class="${S.ptTab!=='count'?'on':''}" data-a="ptTab" data-t="ledger">收支紀錄</button><button class="${S.ptTab==='count'?'on':''}" data-a="ptTab" data-t="count">清點與續領</button></div>
+ <div class="row bar"><div class="seg"><button class="${f==='cash'?'on':''}" data-a="ptFund" data-t="cash">小口金</button><button class="${f==='travel'?'on':''}" data-a="ptFund" data-t="travel">交通津貼</button></div><span class="grow"></span><input type="month" data-pt="month" value="${esc(ym)}" style="width:auto" aria-label="月份"></div>`;
+ if(S.ptTab==='count')return top+vCount(f,ym,c)+'</section>';
+ return top+`
  <div class="card tool"><div class="row"><b>${FUNDS[f]}・${esc(ym)}</b><span class="grow"></span><span class="small mute">${rec?'已建檔':'本月尚未建檔（結餘為上月結轉預估值）'}</span></div>
  <div class="kpis"><div class="kpi"><b>${yen(c.spent)}</b><span>本月已支出</span></div><div class="kpi"><b>${yen(c.avail)}</b><span>可用金額</span></div><div class="kpi ${c.bal<0?'r':'p'}"><b class="${c.bal<0?'red':''}">${yen(c.bal)}</b><span>本月結餘</span></div><div class="kpi"><b>${yen(c.ins)}</b><span>撥入合計</span></div></div>
  ${c.repay?`<p class="small red">其中 ${yen(c.repay)} 是被駁回或不予核銷的金額，應由經手人返還；收回後請新增一筆「撥入」。</p>`:''}${Object.keys(c.other).length?`<p class="small mute">另有 ${moneys(c.other)} 的非日圓單據選了此付款方式，未計入本帳戶。</p>`:''}</div>
@@ -1183,6 +1256,87 @@ function vPetty(){
  ${ents.length?`<div class="scroll"><table class="stack"><thead><tr><th>入帳日</th><th>類型</th><th class="num">金額</th><th>說明</th><th></th></tr></thead><tbody>${ents.map(e=>`<tr data-eid="${esc(e.id)}"><td>${esc(e.date)}</td><td>${kind[e.kind]||'撥入'}</td><td class="num ${+e.amount<0?'red':''}">${yen(+e.amount)}</td><td>${esc(e.note||'')}</td><td><button class="ghost red" data-a="ptDel" aria-label="刪除這筆">✕</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">尚無撥入紀錄</div>'}
  <div><button class="pri" data-a="ptRoll">儲存並滾存至下個月</button></div></div>
  <div class="card tool"><h3>本月以${FUNDS[f]}支付的單據</h3>${c.list.length?`<div class="scroll"><table class="stack"><thead><tr><th>日期</th><th>店家</th><th>申請人</th><th>狀態</th><th class="num">金額</th></tr></thead><tbody>${c.list.sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(r=>{const e=eff(r);return `<tr><td>${esc(r.date)}</td><td>${esc(r.store)}</td><td>${esc(r.applicant)}</td><td>${stBadge(r)}</td><td class="num">${money(e.raw,e.cur)}${e.cur!=='JPY'?'<br><span class="small mute">非日圓，未計入</span>':e.raw!==e.total||e.whole?`<br><span class="small red">應返還 ${yen(e.raw-(e.whole?0:e.total))}</span>`:''}</td></tr>`}).join('')}</tbody></table></div>`:'<p class="small mute">教練上傳時選擇付款方式「'+FUNDS[f]+'」的單據會列在這裡。</p>'}</div></section>`;
+}
+/* ===== 小口金實體清點：幣值小鍵盤、差額比對、續領結算 ===== */
+const DENOMS=[[10000,'張'],[5000,'張'],[2000,'張'],[1000,'張'],[500,'個'],[100,'個'],[50,'個'],[10,'個'],[5,'個'],[1,'個']];
+/* 數到一半的清點存在這台裝置（每個帳戶各一份），儲存或續領後清空 */
+function dkDraft(f){const d=S.dk[f]||(S.dk[f]={n:{},note:''});d.n??={};d.note??='';return d}
+const dkSaveLocal=()=>LS.set('ce_dk',S.dk);
+const dkTotal=d=>DENOMS.reduce((t,[v])=>t+v*(+d.n[v]||0),0);
+const dkLast=ym=>{const [y,m]=ym.split('-').map(Number);return `${ym}-${pad(new Date(Date.UTC(y,m,0)).getUTCDate())}`};
+function dkDiffHtml(diff){return diff===0?'<span class="dk-diff even">相符</span>':diff<0?`<span class="dk-diff short">短少 ${yen(-diff)}</span>`:`<span class="dk-diff over">溢餘 ${yen(diff)}</span>`}
+function vCount(f,ym,c){
+ const d=dkDraft(f),tot=dkTotal(d),diff=tot-c.bal,counts=[...(c.rec?.counts||[])].sort((a,b)=>(b.at||'').localeCompare(a.at||''));
+ const row=([v,u])=>{const n=+d.n[v]||0;return `<div class="dk-row ${n?'has':''}" data-dn="${v}"><div class="dk-l"><b>${yen(v)}</b><span class="dk-s" data-dks>${n} ${u} ＝ ${yen(n*v)}</span></div><button class="cb" data-a="dkStep" data-d="-1" aria-label="${yen(v)} 減 1">−</button><input class="cq" data-dk="${v}" inputmode="numeric" value="${n||''}" placeholder="0" aria-label="${yen(v)} ${u === '張' ? '張數' : '個數'}"><button class="cb" data-a="dkStep" data-d="1" aria-label="${yen(v)} 加 1">＋</button></div>`};
+ const stl=k=>{const t=k.settle;return t?`續領至 ${esc(t.toYm)}：上次結餘 ${yen(t.carry)} ＋ 撥入 ${yen(t.topup)} ＝ ${yen(t.total)}`:'<span class="mute">只清點</span>'};
+ return `<div class="row bar dk-bar"><span>實體清點合計 <b data-dkt>${yen(tot)}</b></span><span>帳面結餘 <b>${yen(c.bal)}</b></span><span>差額 <span data-dkd>${dkDiffHtml(diff)}</span></span></div>
+ <div class="card tool"><div class="row"><h3>幣值小鍵盤：${FUNDS[f]}</h3><span class="grow"></span><button data-a="dkClear">全部清零</button></div>
+ <p class="small mute">點 ＋／− 或直接輸入張數、個數。數到一半的數字會先存在這台裝置；帳面結餘是 ${esc(ym)} 的本月結餘。</p>
+ <div class="dk"><div class="dk-g"><b>紙鈔</b>${DENOMS.slice(0,4).map(row).join('')}</div><div class="dk-g"><b>硬幣</b>${DENOMS.slice(4).map(row).join('')}</div></div></div>
+ <div class="card tool"><label class="fld"><span>備註（差額不是 0 時必填）</span><input data-dknote="1" value="${esc(d.note)}" placeholder="例：找零誤差、收據未入帳"></label>
+ <div class="row"><button data-a="dkSave">儲存清點紀錄</button><button class="pri" data-a="dkSettle">續領結算…</button></div>
+ <p class="small mute">續領結算會一併儲存這次清點，並把實收帶入下個月當「上次結餘」，再加上下次撥入金額。</p></div>
+ <div class="card tool"><h3>清點紀錄（${esc(ym)}）</h3>${counts.length?`<div class="scroll"><table class="stack"><thead><tr><th>清點時間</th><th>清點人</th><th class="num">實收</th><th class="num">帳面</th><th>差額</th><th>備註</th><th>續領</th><th></th></tr></thead><tbody>${counts.map(k=>`<tr data-kid="${esc(k.id)}"><td>${fmtDT(k.at)}</td><td>${esc(k.by||'')}</td><td class="num">${yen(k.total)}</td><td class="num">${yen(k.book)}</td><td>${dkDiffHtml(k.diff)}</td><td>${esc(k.note||'')}</td><td class="small">${stl(k)}</td><td><div class="row"><button class="ghost tiny" data-a="dkView">明細</button><button class="ghost tiny red" data-a="dkDel" aria-label="刪除這筆清點">✕</button></div></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">這個月份還沒有清點紀錄。</div>'}</div>`;
+}
+/* 輸入時只更新數字，不重畫整頁（手機上連點不會跳動） */
+function dkUpd(){
+ const f=S.ptFund,d=dkDraft(f),tot=dkTotal(d),c=ptCalcNow(f,S.ptMonth);
+ for(const [v,u] of DENOMS){const r=$(`.dk-row[data-dn="${v}"]`);if(!r)continue;const n=+d.n[v]||0;r.classList.toggle('has',n>0);r.querySelector('[data-dks]').textContent=`${n} ${u} ＝ ${yen(n*v)}`}
+ const t=$('[data-dkt]');if(t)t.textContent=yen(tot);const df=$('[data-dkd]');if(df)df.innerHTML=dkDiffHtml(tot-c.bal);
+}
+function dkSet(v,n){const d=dkDraft(S.ptFund);n=Math.max(0,Math.min(99999,Math.round(n)||0));if(n)d.n[v]=n;else delete d.n[v];dkSaveLocal();return n}
+function dkRecord(f,ym,c){const d=dkDraft(f),tot=dkTotal(d);return {id:nid('k'),at:nowIso(),by:who(),denoms:Object.fromEntries(DENOMS.map(([v])=>[v,+d.n[v]||0])),total:tot,book:c.bal,diff:tot-c.bal,note:String(d.note||'').trim()}}
+function dkCheckNote(f,c){const d=dkDraft(f);if(dkTotal(d)!==c.bal&&!String(d.note||'').trim()){toast('差額不是 0，請先在備註寫明原因','err');$('[data-dknote]')?.focus();return false}return true}
+function dkReset(f){S.dk[f]={n:{},note:''};dkSaveLocal()}
+async function dkSave(){
+ const f=S.ptFund,ym=S.ptMonth,c=ptCalcNow(f,ym);if(!dkCheckNote(f,c))return;
+ const k=dkRecord(f,ym,c);
+ if(!await modal({title:'儲存清點紀錄？',html:`<p>${FUNDS[f]}・${esc(ym)}：實收 <b>${yen(k.total)}</b>，帳面 ${yen(k.book)}，${dkDiffHtml(k.diff)}</p>`,ok:'儲存'}))return;
+ await ptSave(f,ym,{counts:[...(c.rec?.counts||[]),k]});dkReset(f);toast('已儲存清點紀錄');sched(true);
+}
+async function dkSettle(){
+ const f=S.ptFund,ym=S.ptMonth,c=ptCalcNow(f,ym),nx=nextYm(ym),nrec=S.petty.get(`${f}_${nx}`);if(!dkCheckNote(f,c))return;
+ const tot=dkTotal(dkDraft(f));
+ const p=modal({title:`續領結算：${FUNDS[f]}・${ym}`,html:`<div class="fld"><span>上次結餘（本次清點實收）</span><div class="row"><input id="rsC" inputmode="numeric" value="${tot}" style="flex:1;width:auto"><button type="button" id="rsFill">帶入本次清點 ${yen(tot)}</button></div></div>
+  <label class="fld"><span>下次撥入金額</span><input id="rsT" inputmode="numeric" value="${c.quota||''}" placeholder="例：50000"></label>
+  <label class="fld"><span>撥入日期（${nx}）</span><input type="date" id="rsD" value="${nx}-01" min="${nx}-01" max="${dkLast(nx)}"></label>
+  <p class="rs-sum">下次撥入 <b id="rsA"></b> ＋ 上次結餘 <b id="rsB"></b> ＝ 續領後總額 <b id="rsZ"></b></p>
+  <label class="chk" id="rsAdjW"><input type="checkbox" id="rsAdj" checked> <span id="rsAdjL"></span></label>
+  ${+nrec?.quota?`<p class="small red">${nx} 已設定「當月額度」${yen(nrec.quota)}，續領後會改為 0，避免和續領撥入重複計算。</p>`:''}
+  <p class="small mute">確認後會儲存這次清點，並在 ${nx} 新增一筆「撥入（續領）」。帳面結餘目前是 ${yen(c.bal)}。</p>`,ok:'確認續領',
+  validate:(x,m)=>{const a=num(m.querySelector('#rsC').value),b=num(m.querySelector('#rsT').value||'0'),dt=m.querySelector('#rsD').value;
+   if(!Number.isFinite(a)||a<0)return '上次結餘需為 0 以上的數字';if(!Number.isFinite(b)||b<0)return '下次撥入金額需為 0 以上的數字';if(!dt.startsWith(nx+'-'))return `撥入日期需在 ${nx}`;return ''},
+  collect:m=>({carry:Math.round(num(m.querySelector('#rsC').value)),topup:Math.round(num(m.querySelector('#rsT').value||'0')),date:m.querySelector('#rsD').value,adj:m.querySelector('#rsAdj').checked})});
+ /* 對話框裡即時計算續領後總額與差額說明 */
+ const q=id=>document.getElementById(id);
+ const live=()=>{const a=Math.round(num(q('rsC').value)),b=Math.round(num(q('rsT').value||'0'));const ok=Number.isFinite(a)&&Number.isFinite(b);
+  q('rsA').textContent=Number.isFinite(b)?yen(b):'—';q('rsB').textContent=Number.isFinite(a)?yen(a):'—';q('rsZ').textContent=ok?yen(a+b):'—';
+  const adj=Number.isFinite(a)?a-c.bal:0;q('rsAdjW').style.display=adj?'':'none';q('rsAdjL').textContent=adj?`把 ${yen(Math.abs(adj))} 記為 ${ym}「調整（清點${adj<0?'短少':'溢餘'}）」，讓本月帳面結餘＝實收（不勾選則帳面維持原樣，只把實收帶到 ${nx}）`:''};
+ q('rsC').addEventListener('input',live);q('rsT').addEventListener('input',live);q('rsFill').addEventListener('click',()=>{q('rsC').value=tot;live()});live();
+ const v=await p;if(!v)return;
+ const k=dkRecord(f,ym,c),adj=v.carry-c.bal,useAdj=v.adj&&adj!==0,adjDate=today().startsWith(ym)?today():dkLast(ym);
+ k.settle={carry:v.carry,topup:v.topup,total:v.carry+v.topup,toYm:nx,date:v.date,adj:useAdj?adj:0,carryFixed:!useAdj&&adj!==0};
+ S.busy=true;
+ try{
+  const ents=[...(c.rec?.entries||[])];if(useAdj)ents.push({id:nid('e'),cid:k.id,date:adjDate,kind:'adj',amount:adj,note:`清點${adj<0?'短少':'溢餘'}${k.note?'：'+k.note:''}`});
+  await ptSave(f,ym,{counts:[...(c.rec?.counts||[]),k],entries:ents});
+  const nents=[...(nrec?.entries||[])];if(v.topup)nents.push({id:nid('e'),cid:k.id,date:v.date,kind:'in',amount:v.topup,note:`續領（${ym} 清點實收 ${yen(k.total)}）`});
+  await ptSave(f,nx,{quota:0,carry:k.settle.carryFixed?v.carry:null,entries:nents});
+  dkReset(f);toast(`已續領：${nx} 起始 ${yen(k.settle.total)}`);
+ }catch(e){toast('續領失敗：'+errMsg(e),'err')}
+ finally{S.busy=false;sched(true)}
+}
+function dkView(b){
+ const f=S.ptFund,k=(S.petty.get(`${f}_${S.ptMonth}`)?.counts||[]).find(x=>x.id===b.closest('[data-kid]').dataset.kid);if(!k)return;
+ modal({title:`清點明細：${fmtDT(k.at)}`,html:`<div class="scroll"><table><thead><tr><th>面額</th><th class="num">數量</th><th class="num">小計</th></tr></thead><tbody>${DENOMS.map(([v,u])=>`<tr><td>${yen(v)}</td><td class="num">${+k.denoms?.[v]||0} ${u}</td><td class="num">${yen((+k.denoms?.[v]||0)*v)}</td></tr>`).join('')}</tbody><tfoot><tr><td><b>實收合計</b></td><td></td><td class="num"><b>${yen(k.total)}</b></td></tr></tfoot></table></div><p>帳面 ${yen(k.book)}・${dkDiffHtml(k.diff)}・清點人 ${esc(k.by||'')}</p>${k.note?`<p>備註：${esc(k.note)}</p>`:''}${k.settle?`<p class="rs-sum">續領至 ${esc(k.settle.toYm)}：上次結餘 ${yen(k.settle.carry)} ＋ 撥入 ${yen(k.settle.topup)} ＝ ${yen(k.settle.total)}</p>`:''}`,ok:'關閉',hideCancel:true});
+}
+async function dkDel(b){
+ const f=S.ptFund,ym=S.ptMonth,rec=S.petty.get(`${f}_${ym}`),k=(rec?.counts||[]).find(x=>x.id===b.closest('[data-kid]').dataset.kid);if(!k)return;
+ const t=k.settle;
+ if(!await modal({title:'刪除這筆清點紀錄？',html:`<p>${fmtDT(k.at)} 實收 ${yen(k.total)}</p>${t?`<p>這筆有續領：會一併刪除${t.adj?` ${ym} 的差額調整 ${yen(t.adj)} 與`:''} ${esc(t.toYm)} 的續領撥入 ${yen(t.topup)}${t.carryFixed?`，並把 ${esc(t.toYm)} 的上月結餘改回自動`:''}。</p>`:''}`,ok:'刪除',danger:true}))return;
+ await ptSave(f,ym,{counts:rec.counts.filter(x=>x.id!==k.id),entries:(rec.entries||[]).filter(e=>e.cid!==k.id)});
+ if(t){const nrec=S.petty.get(`${f}_${t.toYm}`);if(nrec)await ptSave(f,t.toYm,{entries:(nrec.entries||[]).filter(e=>e.cid!==k.id),...(t.carryFixed&&+nrec.carry===t.carry?{carry:null}:{})})}
+ toast('已刪除清點紀錄');sched(true);
 }
 async function ptInput(t){
  const k=t.dataset.pt,f=S.ptFund,ym=S.ptMonth,v=t.value.trim();
@@ -1201,7 +1355,7 @@ async function ptAdd(){
 }
 async function ptDel(b){
  const f=S.ptFund,ym=S.ptMonth,id=b.closest('[data-eid]').dataset.eid,rec=S.petty.get(`${f}_${ym}`),e=rec?.entries?.find(x=>x.id===id);if(!e)return;
- if(!await modal({title:'刪除這筆紀錄？',html:`<p>${esc(e.date)} ${yen(+e.amount)} ${esc(e.note||'')}${e.tid?'<br>這是調撥紀錄，另一邊的對應紀錄也會一起刪除。':''}</p>`,ok:'刪除',danger:true}))return;
+ if(!await modal({title:'刪除這筆紀錄？',html:`<p>${esc(e.date)} ${yen(+e.amount)} ${esc(e.note||'')}${e.tid?'<br>這是調撥紀錄，另一邊的對應紀錄也會一起刪除。':''}${e.cid?'<br>這筆是清點續領產生的；清點紀錄會保留。':''}</p>`,ok:'刪除',danger:true}))return;
  await ptSave(f,ym,{entries:rec.entries.filter(x=>x.id!==id)});
  if(e.tid){const of=f==='cash'?'travel':'cash',orec=S.petty.get(`${of}_${ym}`);if(orec)await ptSave(of,ym,{entries:(orec.entries||[]).filter(x=>x.tid!==e.tid)})}
  toast('已刪除');
@@ -1250,7 +1404,9 @@ const A={
  reread(b){const d=dOf(b);if(d){recognize(d,true)}},
  addItem(b){const o=ctx(b),last=o.items.at(-1);o.items.push({id:nid('i'),name:'',zh:'',amount:'',taxRate:last?.taxRate||10,acc:last?.acc||''});sched()},
  delItem(b){const o=ctx(b),it=itOf(b);o.items=o.items.filter(x=>x!==it);if(!o.items.length)o.items.push({id:nid('i'),name:'',zh:'',amount:'',taxRate:10,acc:''});sched()},
- editRet(b){const r=rOf(b);S.edit.set(r.id,{store:r.store,date:r.date,pay:payOf(r),currency:curOf(r),trip:r.trip||'',total:r.total??'',taxMode:r.taxMode||'',extTax:r.extTax||null,extBase:r.extBase||null,note:'',items:structuredClone(r.items||[]),attach:structuredClone(r.attachments||[]),confirmNeg:false,errors:[]});sched()},
+ editRet(b){startEdit(rOf(b),'');sched()},
+ mgrEdit(b){const r=rOf(b);if(!r||!['pending','returned'].includes(r.status))return;startEdit(r,'mgr');sched()},
+ mgrSave(b){return mgrSave(rOf(b))},
  cancelEdit(b){S.edit.delete(b.closest('[data-e]').dataset.e);sched()},
  rmAtt(b){const ed=eOf(b);ed.attach.splice(+b.dataset.i,1);sched()},
  resubmit(b){return resubmit(rOf(b))},
@@ -1258,10 +1414,10 @@ const A={
  toggle(b){const id=rOf(b).id;S.open.has(id)?S.open.delete(id):S.open.add(id);sched()},
  async approve(b){await commit({...rOf(b),status:'approved'},'核銷');toast('已核銷')},
  async paid(b){await commit({...rOf(b),status:'paid'},'標記已支付');toast('已標記為已支付')},
- toExcl(b){const o=ctx(b);if(!o)return;const {t}=toExcl(o,null);toast(`已把消費稅 ${yen(t[8]+t[10])} 分攤到各品項`);sched()},
- toIncl(b){const o=ctx(b);if(!o)return;toIncl(o);toast('已還原為原本的金額');sched()},
- async rcExcl(b){const r=rOf(b),n=structuredClone(r);const {t}=toExcl(n,null);await commit(n,'外税換算',`消費稅 ${yen(t[8]+t[10])} 分攤到品項，合計 ${yen(itemSum(n.items))}`);toast(`已改為外税：合計 ${yen(itemSum(n.items))}`)},
- async rcIncl(b){const r=rOf(b);if(!await modal({title:'還原為税抜金額？',html:'<p>各品項會改回收據上印的税抜金額，不再包含消費稅。</p>',ok:'還原'}))return;const n=structuredClone(r);toIncl(n);n.taxMode='';n.extTax=null;n.extBase=null;await commit(n,'取消外税換算','');toast('已還原')},
+ toExcl(b){const o=ctx(b);if(!o)return;o.notExcl=false;const {t}=toExcl(o,null);toast(`已把消費稅 ${yen(t[8]+t[10])} 分攤到各品項`);sched()},
+ toIncl(b){const o=ctx(b);if(!o)return;toIncl(o);o.notExcl=true;o.exAuto=false;toast('已還原為原本的金額；這張不會再自動計入外税');sched()},
+ async rcExcl(b){const r=rOf(b);if(locked(r))return;const n=structuredClone(r);n.notExcl=false;const {t}=toExcl(n,null);await commit(n,'外税換算',`消費稅 ${yen(t[8]+t[10])} 分攤到品項，合計 ${yen(itemSum(n.items))}`);toast(`已改為外税：合計 ${yen(itemSum(n.items))}`)},
+ async rcIncl(b){const r=rOf(b);if(locked(r))return;if(!await modal({title:'還原為税抜金額？',html:'<p>各品項會改回收據上印的税抜金額，不再包含消費稅，之後也不會再自動計入外税。</p>',ok:'還原'}))return;const n=structuredClone(r);toIncl(n);n.notExcl=true;n.taxMode='';n.extTax=null;n.extBase=null;await commit(n,'取消外税換算','');toast('已還原')},
  async toPending(b){await commit({...rOf(b),status:'pending'},'改回待審核')},
  async ret(b){const r=rOf(b);
   const v=await modal({title:'退回單據',html:`<div class="fld"><span>退回類型</span><label class="chk"><input type="radio" name="rt" value="returned" checked> <span><b>需補件（可重送）</b><br><span class="small mute">教練可在「我的申報紀錄」補傳檔案、修改後重新送出</span></span></label><label class="chk"><input type="radio" name="rt" value="personal"> <span><b>不予核銷</b><br><span class="small mute">鎖定為 0、不入 freee，教練無法重送（例如私人消費）</span></span></label></div><label class="fld"><span>原因（教練會看到）</span><textarea id="rtR" rows="3" placeholder="必填"></textarea></label>`,ok:'退回',validate:(x,m)=>m.querySelector('#rtR').value.trim()?'':'請填寫原因',collect:m=>({t:m.querySelector('input[name=rt]:checked').value,why:m.querySelector('#rtR').value.trim()})});
@@ -1279,11 +1435,15 @@ const A={
  async delStaff(b){const st=S.staff.get(b.closest('[data-sid]').dataset.sid);if(!await modal({title:`刪除「${st.name}」？`,html:'<p>此人將無法登入。已送出的單據會保留，主管與管理員仍可檢視。只是離職的話，建議用「停用」。</p>',ok:'刪除',danger:true}))return;try{await api('staffDel',{id:st.id});S.staff.delete(st.id);sched();toast('已刪除')}catch(e){toast(e.message||errMsg(e),'err')}},
  budSet(){S.budOpen=!S.budOpen;sched(true)},
  ptFund(b){S.ptFund=b.dataset.t;sched(true)},
+ ptTab(b){S.ptTab=b.dataset.t;sched(true)},
+ dkStep(b){const v=+b.closest('[data-dn]').dataset.dn,d=dkDraft(S.ptFund),n=dkSet(v,(+d.n[v]||0)+(+b.dataset.d));const i=b.closest('[data-dn]').querySelector('[data-dk]');if(i)i.value=n||'';dkUpd()},
+ async dkClear(){if(!await modal({title:'全部清零？',html:'<p>這次清點輸入的數量會全部清除。</p>',ok:'清零',danger:true}))return;dkReset(S.ptFund);sched(true)},
+ dkSave,dkSettle,dkView,dkDel,
  ptAdd,ptDel,ptTransfer,ptRoll,
  budMonth(b){S.budMonth=b.dataset.t;sched(true)},
  async rejWhole(b){const r=rOf(b);const v=await reason('整張駁回（全單不核發）','整張駁回原因',true);if(v==null)return;await commit({...r,status:'rejected',rejectReason:v},'整張駁回',v);toast('已整張駁回，核銷金額以 0 計')},
- async rejItem(b){const r=rOf(b),id=b.closest('[data-it]').dataset.it,it=r.items.find(i=>i.id===id);const v=await reason(`駁回品項：${it.name}`,'駁回原因',false);if(v==null)return;await commit({...r,items:r.items.map(i=>i.id===id?{...i,rejected:true,rejectReason:v}:i)},'單項駁回',`${it.name}${v?'：'+v:''}`)},
- async unrejItem(b){const r=rOf(b),id=b.closest('[data-it]').dataset.it,it=r.items.find(i=>i.id===id);await commit({...r,items:r.items.map(i=>i.id===id?{...i,rejected:false,rejectReason:''}:i)},'取消單項駁回',it.name)},
+ async rejItem(b){const r=rOf(b);if(locked(r))return;const id=b.closest('[data-it]').dataset.it,it=r.items.find(i=>i.id===id);const v=await reason(`駁回品項：${it.name}`,'駁回原因',false);if(v==null)return;await commit({...r,items:r.items.map(i=>i.id===id?{...i,rejected:true,rejectReason:v}:i)},'單項駁回',`${it.name}${v?'：'+v:''}`)},
+ async unrejItem(b){const r=rOf(b);if(locked(r))return;const id=b.closest('[data-it]').dataset.it,it=r.items.find(i=>i.id===id);await commit({...r,items:r.items.map(i=>i.id===id?{...i,rejected:false,rejectReason:''}:i)},'取消單項駁回',it.name)},
  async delReceipt(b){const r=rOf(b);const v=await modal({title:'刪除這張單據？',html:`<p>${esc(r.store)} ${esc(r.date)}</p><label class="chk"><input type="checkbox" id="delF" checked> 一併刪除附件檔</label>`,ok:'刪除',danger:true,collect:m=>({f:m.querySelector('#delF').checked})});if(!v)return;await removeReceipt(r,v.f);S.open.delete(r.id);toast('已刪除')},
  copyFreee(b){const r=rOf(b);copyText(freeeLines(r,eff(r)).map(l=>l.join('\t')).join('\n'))},
  async freeeCsv(){const ym=S.f.month;const L=[...S.receipts.values()].filter(r=>counted(r)&&(!ym||(r.date||'').startsWith(ym))).sort((a,b)=>(a.date||'').localeCompare(b.date||''));const rows=L.flatMap(r=>freeeLines(r,eff(r)));if(!rows.length){toast('這個月份沒有已核銷或已支付的金額','err');return}
@@ -1316,6 +1476,8 @@ document.addEventListener('input',e=>{
  if(t.dataset.df&&t.type!=='checkbox'){const o=ctx(t);if(o){o[t.dataset.df]=t.value;if(t.dataset.df==='total')updTot(t)}return}
  if(t.dataset.if&&t.tagName==='INPUT'){const it=itOf(t);if(it){it[t.dataset.if]=t.value;if(t.dataset.if==='amount')delete it.net;if(t.dataset.if==='amount'||t.dataset.if==='net'){t.classList.toggle('neg',num(t.value)<0);updTot(t)}}return}
  if(t.dataset.flt==='q'){S.f.q=t.value;clearTimeout(_qt);_qt=setTimeout(()=>sched(true),300)}
+ if(t.dataset.dk){const x=t.value.trim()===''?0:num(t.value);const bad=!Number.isFinite(x)||x<0||x!==Math.floor(x);t.classList.toggle('neg',bad);if(!bad){dkSet(+t.dataset.dk,x);dkUpd()}return}
+ if(t.dataset.dknote){dkDraft(S.ptFund).note=t.value;dkSaveLocal();return}
 });
 document.addEventListener('change',async e=>{
  const t=e.target;if(!$('#main').contains(t))return;
@@ -1324,8 +1486,9 @@ document.addEventListener('change',async e=>{
  if(t.hasAttribute('data-fe')){const ed=eOf(t),fs=[...t.files];t.value='';const jobs=await filesToJobs(fs);for(const j of jobs){ed.attach.push({...j.attach,thumb:j.thumb})}sched();return}
  if(t.dataset.k){const k=t.dataset.k,old=S[k];S[k]=t.value;if(k==='upTrip')for(const d of S.drafts)if((d.trip||'')===(old||''))d.trip=t.value;if(k!=='upWho')LS.set('ce_'+k,t.value);if(k==='upWho'||k==='upTrip')sched(true);return}
  if(t.hasAttribute('data-dacc')){const o=ctx(t);if(o&&t.value){for(const it of o.items)it.acc=t.value;sched(true)}return}
- if(t.dataset.df){const o=ctx(t);if(!o)return;if(t.type==='checkbox'){o[t.dataset.df]=t.checked;if(t.dataset.df==='sel')sched()}else{o[t.dataset.df]=t.value;if(t.dataset.df==='currency'){if(t.value!=='JPY'&&o.taxMode==='excl')toIncl(o);sched(true)}}return}
- if(t.dataset.if==='taxRate'){const it=itOf(t);if(it){it.taxRate=+t.value;updTot(t)}return}
+ if(t.dataset.df){const o=ctx(t);if(!o)return;if(t.type==='checkbox'){o[t.dataset.df]=t.checked;if(t.dataset.df==='sel')sched()}else{o[t.dataset.df]=t.value;if(t.dataset.df==='currency'){if(t.value!=='JPY'&&o.taxMode==='excl')toIncl(o);sched(true)}if(t.dataset.df==='total'&&autoExcl(o))sched(true)}return}
+ if(t.dataset.if==='taxRate'){const it=itOf(t);if(it){it.taxRate=+t.value;updTot(t);if(autoExcl(ctx(t)))sched(true)}return}
+ if(t.dataset.if==='amount'||t.dataset.if==='net'){const o=ctx(t);if(o&&!o.items.some(it=>String(it.amount??'').trim()==='')&&autoExcl(o))sched(true);return}
  if(t.hasAttribute('data-mw')){S.mineWho=t.value;sched(true);return}
  if(t.dataset.flt&&t.dataset.flt!=='q'){S.f[t.dataset.flt]=t.value;sched(true);return}
  if(t.dataset.st){S.st[t.dataset.st]=t.type==='checkbox'?t.checked:t.value;sched(true);return}
@@ -1336,7 +1499,7 @@ document.addEventListener('change',async e=>{
  if(t.dataset.ich){const r=rOf(t),id=t.closest('[data-it]').dataset.it,f=t.dataset.ich,val=t.type==='checkbox'?t.checked:t.value;await dbSet('receipts',r.id,{...r,items:r.items.map(i=>i.id===id?{...i,[f]:val}:i),updatedAt:nowIso()});return}
  if(t.dataset.ch==='accAll'){if(!t.value)return;const r=rOf(t);await dbSet('receipts',r.id,{...r,account:t.value,items:(r.items||[]).map(i=>({...i,acc:t.value})),updatedAt:nowIso()});toast('已套用到全部品項');return}
  if(t.dataset.ch==='pay'){const r=rOf(t);await dbSet('receipts',r.id,{...r,pay:t.value,updatedAt:nowIso()});return}
- if(t.dataset.ch==='currency'){const r=rOf(t),n=structuredClone(r);n.currency=t.value;if(t.value!=='JPY'&&n.taxMode==='excl'){toIncl(n);n.taxMode='';n.extTax=null;n.extBase=null}await commit(n,'變更幣別',t.value);return}
+ if(t.dataset.ch==='currency'){const r=rOf(t);if(locked(r)){sched(true);return}const n=structuredClone(r);n.currency=t.value;if(t.value!=='JPY'&&n.taxMode==='excl'){toIncl(n);n.taxMode='';n.extTax=null;n.extBase=null}await commit(n,'變更幣別',t.value);return}
  if(t.dataset.ch==='trip'){const r=rOf(t),v=t.value.trim().slice(0,60);if((r.trip||'')!==v)await dbSet('receipts',r.id,{...r,trip:v,updatedAt:nowIso()});return}
  if(t.dataset.pt){await ptInput(t);return}
  if(t.dataset.bg){await budInput(t);return}
